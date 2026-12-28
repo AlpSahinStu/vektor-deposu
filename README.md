@@ -287,3 +287,35 @@ protoc --go_out=. --go_opt=module=vektordeposu --go-grpc_out=. --go-grpc_opt=mod
 ```
 
 Değişikliğin gerekçesi README'nize yazılmalıdır.
+
+## Üye 4 — T5 Yükleyici, M1 (`read` vs `mmap`) Ölçümü ve Çok Makineli Kurulum
+
+### 1.000.000 Kayıt Üretici (`cmd/yukleyici`)
+Düğümün `dugum/disk.go` biçimine (`metin.dat` ve 1544 baytlık `vektor.dat`) birebir uygun 1.000.000 kayıt (~1,54 GB) üreten araçtır. Her kayıtta `fsync` yapmak yerine 4 MB `bufio` tamponuyla ardışık yazar ve en sonda `Sync()` çağırır:
+
+~~~bash
+go run ./cmd/yukleyici -klasor "$HOME/t5-veri" -n 1000000
+~~~
+
+### M1: `read` vs `mmap` Karşılaştırması ve T5 (< 2 sn) (`cmd/m1`)
+Üretilen 1.000.000 kayıtlık `vektor.dat` üzerinde aynı sorgu vektörüyle paralel brute-force iç çarpım araması yapılmıştır. Soğuk testlerde `posix_fadvise(POSIX_FADV_DONTNEED)` ile sayfa önbelleği boşaltılmış, page fault sayıları `getrusage` ile ölçülmüştür:
+
+~~~bash
+go run ./cmd/m1 -dosya "$HOME/t5-veri/vektor.dat"
+~~~
+
+| Yöntem | Önbellek | Süre (sn) | T5 (<2 sn) | Minor Fault | Major Fault | En İyi ID | Skor |
+|---|---|---:|---|---:|---:|---:|---:|
+| `read` | soğuk | 1.496 | GECTI | 377718 | 0 | 12346 | 1.0007 |
+| `read` | sıcak | 0.727 | GECTI | 126 | 0 | 12346 | 1.0007 |
+| `mmap` | soğuk | 0.586 | GECTI | 22824 | 11594 | 12346 | 1.0007 |
+| `mmap` | sıcak | 0.153 | GECTI | 23562 | 0 | 12346 | 1.0007 |
+| `mmap+seq` | soğuk | 0.696 | GECTI | 22940 | 11480 | 12346 | 1.0007 |
+| `mmap+seq` | sıcak | 0.139 | GECTI | 23575 | 0 | 12346 | 1.0007 |
+
+**Yorum:** `read` yönteminde 1,54 GB veri önce kullanıcı alanına kopyalandığı için ek bellek ayrımı (soğukta 377.718 minor fault) ve kopyalama maliyeti oluşmaktadır. `mmap` ile dosya doğrudan çekirdek sayfa önbelleğinden okunduğundan soğuk önbellekte ~2,5x, sıcak önbellekte (`MADV_SEQUENTIAL` ile 0,139 sn) ~5,2x daha hızlı sonuç alınmıştır. Tüm senaryolar 2 saniye sınırının altında kalarak T5'i geçmiştir.
+
+### Çok Makineli Kurulum (T6) Notları
+- Tüm makineler aynı yerel ağda olmalı; `7000`, `7001`, `7101–7109` ve `8081` portları güvenlik duvarında açık olmalıdır.
+- Windows/WSL ortamında otomatik IP algılanamazsa Windows tarafında `ipconfig` ile bulunan yerel ağ IP'si `IP=<adres>` ortam değişkeniyle verilmelidir:
+  `IP=10.0.0.12 bash scripts/kume-makinesi.sh dugum <koordinator-ip> 1`
