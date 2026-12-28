@@ -288,7 +288,7 @@ protoc --go_out=. --go_opt=module=vektordeposu --go-grpc_out=. --go-grpc_opt=mod
 
 Değişikliğin gerekçesi README'nize yazılmalıdır.
 
-## Üye 4 — T5 Yükleyici, M1 (`read` vs `mmap`) Ölçümü ve Çok Makineli Kurulum
+## Üye 4 (Muzaffer Faruk Özdemir) — T5 Yükleyici, M1 (`read` vs `mmap`) Ölçümü ve Çok Makineli Kurulumve Çok Makineli Kurulum
 
 ### 1.000.000 Kayıt Üretici (`cmd/yukleyici`)
 Düğümün `dugum/disk.go` biçimine (`metin.dat` ve 1544 baytlık `vektor.dat`) birebir uygun 1.000.000 kayıt (~1,54 GB) üreten araçtır. Her kayıtta `fsync` yapmak yerine 4 MB `bufio` tamponuyla ardışık yazar ve en sonda `Sync()` çağırır:
