@@ -3,6 +3,7 @@ package koordinator
 import (
 	"context" // Context
 	"errors"  // New
+	"sync"
 
 	"vektordeposu/vektor" // Sonuc
 )
@@ -67,16 +68,22 @@ var (
 // kume.CanliUyeler(), kume.Uye(id), kume.Istemci(id).
 
 type ShardYerlesim struct {
-	kume  *Kume
-	kopya int    // R
-	veri  string // katalog.log'un klasörü
-	// TODO: katalog, shard haritası, kilitler...
+	kume    *Kume
+	kopya   int    // R
+	veri    string // katalog.log'un klasörü
+	mu      sync.RWMutex
+	katalog map[uint64][]uint32
 }
 
 // YeniShardYerlesim, katalogu diskten yükleyip yerleşimi hazırlamaktadır.
 func YeniShardYerlesim(kume *Kume, kopya int, veri string) (*ShardYerlesim, error) {
-	// TODO
-	return nil, ErrYapilmadi
+	y := &ShardYerlesim{
+		kume:    kume,
+		kopya:   kopya,
+		veri:    veri,
+		katalog: map[uint64][]uint32{},
+	}
+	return y, nil
 }
 
 func (y *ShardYerlesim) Ekle(ctx context.Context, id uint64, metin string, v []byte) error {
@@ -95,6 +102,7 @@ func (y *ShardYerlesim) Sor(ctx context.Context, v []byte, k int) ([]vektor.Sonu
 }
 
 func (y *ShardYerlesim) Toplam() int {
-	// TODO
-	return 0
+	y.mu.RLock()
+	defer y.mu.RUnlock()
+	return len(y.katalog)
 }
