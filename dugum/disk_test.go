@@ -6,9 +6,13 @@ package dugum
 
 import (
 	"encoding/binary" // LittleEndian
+	"fmt"             // Sprintf
 	"hash/crc32"      // ChecksumIEEE
+	"math"            // Sqrt
+	"math/rand/v2"    // New, NewPCG
 	"os"              // ReadFile, Stat
 	"path/filepath"   // Join
+	"slices"          // Equal
 	"sync"            // WaitGroup
 	"testing"
 
@@ -287,5 +291,111 @@ func TestDiskKurtarBozukCrc(t *testing.T) {
 	}
 	if boy := dosyaBoyutu(t, klasor, "metin.dat"); boy != m1 {
 		t.Errorf("metin.dat %d bayt, beklenen %d", boy, m1)
+	}
+}
+
+// rastgeleVektor, tohuma göre deterministik, birim uzunlukta bir vektör üretmektedir.
+func rastgeleVektor(tohum uint64) []float32 {
+	r := rand.New(rand.NewPCG(tohum, 1))
+	f := make([]float32, vektor.Boyut)
+	var t float64
+	for i := range f {
+		f[i] = float32(r.NormFloat64())
+		t += float64(f[i]) * float64(f[i])
+	}
+	for i := range f {
+		f[i] /= float32(math.Sqrt(t))
+	}
+	return f
+}
+
+// Ara, şablondaki BellekDepo ile birebir aynı sonucu vermelidir; yeniden açınca da.
+func TestDiskAraBellekleAyni(t *testing.T) {
+	klasor := t.TempDir()
+	d, b := ac(t, klasor), YeniBellekDepo()
+	if s, err := d.Ara(rastgeleVektor(1), 5); err != nil || len(s) != 0 {
+		t.Errorf("boş depoda Ara = %v, %v", s, err)
+	}
+	for id := uint64(1); id <= 50; id++ {
+		v, metin := vektor.Kodla(rastgeleVektor(id)), fmt.Sprintf("cümle %d", id)
+		if err := d.Kaydet(id, metin, v); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Kaydet(id, metin, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	karsilastir := func(d *DiskDepo) {
+		t.Helper()
+		for _, k := range []int{1, 5, 100} {
+			for soru := uint64(1000); soru < 1010; soru++ {
+				a, err := d.Ara(rastgeleVektor(soru), k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				beklenen, _ := b.Ara(rastgeleVektor(soru), k)
+				if !slices.Equal(a, beklenen) {
+					t.Fatalf("soru %d, k=%d: %v; beklenen %v", soru, k, a, beklenen)
+				}
+			}
+		}
+	}
+	karsilastir(d)
+	d.Kapat()
+	karsilastir(ac(t, klasor))
+}
+
+// Pencere (1024 kayıt) dolup yenisi açılırken Ara'lar sürmektedir. Hiçbiri çökmemeli,
+// onaylanmış kayıtlar hemen görünmelidir.
+func TestDiskAraPencereBuyurken(t *testing.T) {
+	klasor := t.TempDir()
+	var m, v []byte
+	for id := uint64(0); id < 1000; id++ { // fsync beklememek için dosyalar elle üretilmektedir
+		bas := make([]byte, metinBaslik)
+		binary.LittleEndian.PutUint64(bas, id)
+		binary.LittleEndian.PutUint32(bas[8:], 1)
+		binary.LittleEndian.PutUint32(bas[12:], crc32.ChecksumIEEE([]byte("x")))
+		m = append(append(m, bas...), 'x')
+		v = append(binary.LittleEndian.AppendUint64(v, id), ornekVektor(0)...)
+	}
+	for ad, icerik := range map[string][]byte{"metin.dat": m, "vektor.dat": v} {
+		if err := os.WriteFile(filepath.Join(klasor, ad), icerik, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := ac(t, klasor)
+	d.harita = d.harita[:1010*vektorKayit] // 11. yeni kayıtta dolsun diye pencere kısa gösterilmektedir
+	once := len(d.eslemeler)
+
+	dur := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-dur:
+					return
+				default:
+					if _, err := d.Ara(rastgeleVektor(1), 3); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			}
+		})
+	}
+	for id := uint64(1000); id < 1060; id++ {
+		f := rastgeleVektor(id)
+		if err := d.Kaydet(id, "yeni", vektor.Kodla(f)); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := d.Ara(f, 1); err != nil || len(s) != 1 || s[0].ID != id || s[0].Metin != "yeni" {
+			t.Fatalf("Ara(%d) = %v, %v", id, s, err)
+		}
+	}
+	close(dur)
+	wg.Wait()
+	if len(d.eslemeler) <= once {
+		t.Errorf("pencere büyümedi (%d)", len(d.eslemeler))
 	}
 }
