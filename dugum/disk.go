@@ -47,6 +47,8 @@ import (
 	"path/filepath"
 	"sync"
 
+	"golang.org/x/sys/unix"
+
 	"vektordeposu/vektor"
 )
 
@@ -71,8 +73,9 @@ type DiskDepo struct {
 	konum     map[uint64]metinKonum
 	metinSon  int64
 	vektorSon int64
-
-	bozuk error
+	harita    []byte
+	eslemeler [][]byte
+	bozuk     error
 }
 
 // AcDiskDepo, klasördeki dosyaları açmakta (yoksa oluşturmakta), kurtarma
@@ -151,7 +154,7 @@ func (d *DiskDepo) kurtar() error {
 			return err
 		}
 	}
-	return nil
+	return d.esle(d.vektorSon)
 }
 
 func (d *DiskDepo) metinTara(mb int64) error {
@@ -209,6 +212,25 @@ func (d *DiskDepo) vektorTara(vb int64) (map[uint64]bool, error) {
 	return varOlan, nil
 }
 
+func (d *DiskDepo) esle(gereken int64) error {
+	if gereken <= int64(len(d.harita)) {
+		return nil
+	}
+
+	yeni := gereken * 2
+	if yeni < 1024*vektorKayit {
+		yeni = 1024 * vektorKayit
+	}
+
+	m, err := unix.Mmap(int(d.vektorF.Fd()), 0, int(yeni), unix.PROT_READ, unix.MAP_SHARED)
+	if err != nil {
+		return err
+	}
+	d.harita = m
+	d.eslemeler = append(d.eslemeler, m)
+	return nil
+}
+
 func boyut(f *os.File) (int64, error) {
 	fi, err := f.Stat()
 	if err != nil {
@@ -228,6 +250,13 @@ func (d *DiskDepo) Kaydet(id uint64, metin string, v []byte) error {
 	}
 	if _, var_ := d.konum[id]; var_ {
 		return nil
+	}
+
+	d.mu.Lock()
+	err := d.esle(d.vektorSon + vektorKayit)
+	d.mu.Unlock()
+	if err != nil {
+		return err
 	}
 
 	mk := make([]byte, metinBaslik+len(metin))
@@ -282,8 +311,34 @@ func (d *DiskDepo) Getir(id uint64) (string, bool, error) {
 }
 
 func (d *DiskDepo) Ara(sorgu []float32, k int) ([]vektor.Sonuc, error) {
-	// TODO (sonraki parça): mmap edilmiş vektor.dat üzerinde arama.
-	return nil, ErrYapilmadi
+	d.mu.RLock()
+	harita := d.harita
+	son := d.vektorSon
+	d.mu.RUnlock()
+
+	adet := son / vektorKayit
+	s := make([]vektor.Sonuc, 0, adet)
+
+	for i := int64(0); i < adet; i++ {
+		bas := i * vektorKayit
+		kayit := harita[bas : bas+vektorKayit]
+
+		id := binary.LittleEndian.Uint64(kayit[0:8])
+		v, err := vektor.Coz(kayit[8:])
+		if err != nil {
+			return nil, err
+		}
+		s = append(s, vektor.Sonuc{ID: id, Skor: vektor.IcCarpim(sorgu, v)})
+	}
+	s = vektor.EnIyiK(s, k)
+	for i := range s {
+		metin, _, err := d.Getir(s[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		s[i].Metin = metin
+	}
+	return s, nil
 }
 
 func (d *DiskDepo) Sayi() int {
@@ -293,8 +348,18 @@ func (d *DiskDepo) Sayi() int {
 }
 
 func (d *DiskDepo) Kapat() error {
-	// TODO (Ara yazılınca): munmap
 	var ilk error
+
+	d.mu.Lock()
+	for _, m := range d.eslemeler {
+		if err := unix.Munmap(m); err != nil && ilk == nil {
+			ilk = err
+		}
+	}
+	d.eslemeler = nil
+	d.harita = nil
+	d.mu.Unlock()
+
 	for _, f := range []*os.File{d.metinF, d.vektorF} {
 		if f != nil {
 			if err := f.Close(); err != nil && ilk == nil {
