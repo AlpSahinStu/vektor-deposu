@@ -91,15 +91,7 @@ func (y *ShardYerlesim) Ekle(ctx context.Context, id uint64, metin string, v []b
 	return ErrYapilmadi
 }
 
-func (y *ShardYerlesim) Getir(ctx context.Context, id uint64) (string, error) {
-	// TODO
-	return "", ErrYapilmadi
-}
-
-func (y *ShardYerlesim) Sor(ctx context.Context, v []byte, k int) ([]vektor.Sonuc, int, int, error) {
-	// TODO
-	return nil, 0, 0, ErrYapilmadi
-}
+// Getir ve Sor: okuma.go
 
 func (y *ShardYerlesim) Toplam() int {
 	y.mu.RLock()

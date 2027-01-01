@@ -319,3 +319,19 @@ go run ./cmd/m1 -dosya "$HOME/t5-veri/vektor.dat"
 - Tüm makineler aynı yerel ağda olmalı; `7000`, `7001`, `7101–7109` ve `8081` portları güvenlik duvarında açık olmalıdır.
 - Windows/WSL ortamında otomatik IP algılanamazsa Windows tarafında `ipconfig` ile bulunan yerel ağ IP'si `IP=<adres>` ortam değişkeniyle verilmelidir:
   `IP=10.0.0.12 bash scripts/kume-makinesi.sh dugum <koordinator-ip> 1`
+
+## Üye 2 (Emirhan Güler) — `Getir` ve `Sor` (`koordinator/okuma.go`)
+
+### `Getir` (GET)
+- Kaydın hangi düğümlerde olduğu katalogdan okunur. Id katalogda yoksa hiçbir düğüme sorulmadan `NOT_FOUND` dönülür.
+- Önce `CANLI`, sonra `OLU` görünen kopyalar sırayla denenir; her biri en fazla 1 saniye beklenir. `OLU` görünen düğüm de denenir, çünkü yeniden başlamış ama kalp atışı henüz ulaşmamış olabilir.
+- Hiçbir kopya cevap vermezse `ERROR ERISILEMEZ` dönülür.
+
+### `Sor` (ASK)
+- Soru vektörü bütün canlı düğümlere aynı anda gönderilir. 2 saniyelik süre hepsi için ortaktır; düğüm sayısı artınca toplam bekleme artmaz. Geç kalan düğüm sonucu durdurmaz, yalnızca `RESULTS n 4/5` satırındaki cevap sayısını düşürür.
+- Her kayıt `R` düğümde olduğu için birden çok kez gelir; aynı id bir kez sayılır.
+- Yarım kalmış bir ADD düğümde kayıt bırakmış olabilir. Bu yüzden katalogda olmayan ya da katalogda o düğümün kopyası olarak görünmeyen kayıtlar atılır. Atılanların yerine gerçek sonuç kalsın diye her düğümden `k` yerine `k + 10` sonuç istenir (en fazla 100).
+- `R = 2` iken bir düğüm ölse de her kaydın diğer kopyası cevap verdiği için sonuç değişmez.
+
+### Testler
+`go test ./koordinator` komutu, gerçek gRPC düğümleriyle şunları denetler: bir düğüm ölünce 10.000 GET ve 20 ASK sonucunun aynı kalması, donmuş düğümde sürelerin aşılmaması, hata cevapları, tekrar eden ve yarım kalmış kayıtların ayıklanması.
