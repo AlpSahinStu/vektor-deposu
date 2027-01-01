@@ -335,3 +335,30 @@ go run ./cmd/m1 -dosya "$HOME/t5-veri/vektor.dat"
 
 ### Testler
 `go test ./koordinator` komutu, gerçek gRPC düğümleriyle şunları denetler: bir düğüm ölünce 10.000 GET ve 20 ASK sonucunun aynı kalması, donmuş düğümde sürelerin aşılmaması, hata cevapları, tekrar eden ve yarım kalmış kayıtların ayıklanması.
+
+### T2: bir düğüm `kill -9` ile ölünce
+5 düğüm, `KOPYA=2`, `DEPO=disk` ve `sahte-embedder` ile (`bash scripts/yerel-kume.sh 5 disk`) 10.000 kayıt eklenmiş, ardından `kill -9 $(cat veri/log/dugum-3.pid)` ile bir düğüm öldürülmüştür. 10.000 GET ve 20 sabit `ASK 10` sorgusu üç ayrı anda tekrarlanmıştır:
+
+| An | Doğru dönen GET | `ASK` ilk satırı | `ASK` sonuçları |
+|---|---:|---|---|
+| Çökmeden önce | 10.000 / 10.000 | `RESULTS 10 5/5` | — |
+| Çökmeden hemen sonra (düğüm hâlâ `CANLI` görünüyor) | 10.000 / 10.000 | `RESULTS 10 4/5` | öncekiyle aynı |
+| 8 sn sonra (düğüm `OLU`) | 10.000 / 10.000 | `RESULTS 10 4/4` | öncekiyle aynı |
+
+### M4 (bonus): `ASK 10` süresi, 1, 3 ve 5 düğüm
+Her düğümde yaklaşık 20.000 kayıt olacak şekilde üç küme kurulmuştur. Tek düğümde iki kopya tutulamadığı için o kümede `KOPYA=1` kullanılmıştır.
+
+~~~bash
+yuk ekle -n 20000 -es 16    # 3 düğümde -n 30000, 5 düğümde -n 50000
+yuk sor -n 100 -k 10        # bir ısınma turundan sonra 3 tekrar
+~~~
+
+Makine: Intel Core i9-14900HX (24 çekirdek), 32 GB bellek, NVMe SSD, Windows 11, Docker Desktop (WSL2). Bütün düğümler aynı makinede ayrı process olarak çalışmıştır; `DEPO=disk`, `sahte-embedder`, sıcak önbellek.
+
+| Düğüm | `KOPYA` | Toplam kayıt | Düğüm başına kayıt | 1. tekrar | 2. tekrar | 3. tekrar | Ortalama (ms) | p95 (ms) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 20.000 | 20.000 | 8,12 | 7,99 | 8,09 | **8,07** | 8,70 |
+| 3 | 2 | 30.000 | 19.917 – 20.042 | 8,70 | 8,76 | 8,81 | **8,76** | 9,30 |
+| 5 | 2 | 50.000 | 19.922 – 20.118 | 9,39 | 9,53 | 9,52 | **9,48** | 10,46 |
+
+**Yorum:** Düğüm sayısı 1'den 5'e çıkınca taranan vektör sayısı 5 katına çıkmış (20.000 → 100.000), süre ise yalnızca %17 artmıştır (8,07 → 9,48 ms). Düğümler sırayla sorulsaydı süre düğüm sayısıyla orantılı artardı. Sorgu bütün düğümlere aynı anda gönderildiği için süreyi düğüm sayısı değil en geç cevap veren düğüm belirlemektedir; scatter-gather beklentiyi karşılamaktadır. Kalan artışın nedenleri: koordinatör daha çok sonucu birleştirip katalogla karşılaştırmakta, en geç gelen cevap beklenmekte ve bütün düğümler aynı makinenin çekirdeklerini paylaşmaktadır.
