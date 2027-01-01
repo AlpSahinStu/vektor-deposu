@@ -1,11 +1,16 @@
 package koordinator
 
 import (
-	"context" // Context
-	"errors"  // New
+	"context"
+	"encoding/binary"
+	"errors"
+	"hash/crc32"
+	"slices"
 	"sync"
+	"time"
 
-	"vektordeposu/vektor" // Sonuc
+	"vektordeposu/kumepb"
+	"vektordeposu/vektor"
 )
 
 // Yerlesim, kayıtların hangi düğümlerde saklanacağına karar veren ve kayıtları
@@ -67,28 +72,177 @@ var (
 // Düğümlerin listesi ve onlara gRPC istemcisi kume.go'dadır:
 // kume.CanliUyeler(), kume.Uye(id), kume.Istemci(id).
 
+const (
+	toplamShard  = 256
+	kaydetSuresi = 3 * time.Second
+)
+
 type ShardYerlesim struct {
-	kume    *Kume
-	kopya   int    // R
-	veri    string // katalog.log'un klasörü
-	mu      sync.RWMutex
-	katalog map[uint64][]uint32
+	kume           *Kume
+	kopya          int    // R
+	veri           string // katalog.log'un klasörü
+	mu             sync.RWMutex
+	katalog        map[uint64][]uint32
+	ekleniyor      map[uint64]bool
+	shardSahipleri [toplamShard][]uint32
 }
 
 // YeniShardYerlesim, katalogu diskten yükleyip yerleşimi hazırlamaktadır.
 func YeniShardYerlesim(kume *Kume, kopya int, veri string) (*ShardYerlesim, error) {
 	y := &ShardYerlesim{
-		kume:    kume,
-		kopya:   kopya,
-		veri:    veri,
-		katalog: map[uint64][]uint32{},
+		kume:      kume,
+		kopya:     kopya,
+		veri:      veri,
+		katalog:   map[uint64][]uint32{},
+		ekleniyor: map[uint64]bool{},
 	}
 	return y, nil
 }
 
+func shardNo(id uint64) int {
+	b := make([]byte, 8)
+	binary.LittleEndian.PutUint64(b, id)
+	return int(crc32.ChecksumIEEE(b) % toplamShard)
+}
+
+func (y *ShardYerlesim) shardSayilari() map[uint32]int {
+	dugumShardSayisi := map[uint32]int{}
+	for _, sahipler := range y.shardSahipleri {
+		for _, dugumID := range sahipler {
+			dugumShardSayisi[dugumID]++
+		}
+	}
+	return dugumShardSayisi
+}
+
+func (y *ShardYerlesim) shardAta(shard int, canlilar []Uye) {
+	dugumShardSayisi := y.shardSayilari()
+	azdanCoga := slices.Clone(canlilar)
+	slices.SortStableFunc(azdanCoga, func(a, b Uye) int {
+		return dugumShardSayisi[a.ID] - dugumShardSayisi[b.ID]
+	})
+	for _, dugum := range azdanCoga[:y.kopya] {
+		y.shardSahipleri[shard] = append(y.shardSahipleri[shard], dugum.ID)
+	}
+}
+
+func (y *ShardYerlesim) dengele(canlilar []Uye) {
+	dugumShardSayisi := y.shardSayilari()
+	for _, alici := range canlilar {
+		for _, sahipler := range y.shardSahipleri {
+			if len(sahipler) == 0 || slices.Contains(sahipler, alici.ID) {
+				continue
+			}
+
+			yer := 0
+			for i, dugumID := range sahipler {
+				if dugumShardSayisi[dugumID] > dugumShardSayisi[sahipler[yer]] {
+					yer = i
+				}
+			}
+
+			yuklu := sahipler[yer]
+			fark := dugumShardSayisi[yuklu] - dugumShardSayisi[alici.ID]
+			if fark <= 1 {
+				continue
+			}
+
+			dugumShardSayisi[yuklu]--
+			dugumShardSayisi[alici.ID]++
+			sahipler[yer] = alici.ID
+		}
+	}
+}
+
+func (y *ShardYerlesim) adaylar(id uint64, canlilar []Uye) []uint32 {
+	shard := shardNo(id)
+	if len(y.shardSahipleri[shard]) == 0 {
+		y.shardAta(shard, canlilar)
+	}
+	y.dengele(canlilar)
+
+	var sahipler, yedekler []uint32
+	for _, dugum := range canlilar {
+		if slices.Contains(y.shardSahipleri[shard], dugum.ID) {
+			sahipler = append(sahipler, dugum.ID)
+		} else {
+			yedekler = append(yedekler, dugum.ID)
+		}
+	}
+
+	sirali := sahipler
+	for i := range yedekler {
+		sirali = append(sirali, yedekler[(shard+i)%len(yedekler)])
+	}
+	return sirali
+}
+
 func (y *ShardYerlesim) Ekle(ctx context.Context, id uint64, metin string, v []byte) error {
-	// TODO
-	return ErrYapilmadi
+	canlilar := y.kume.CanliUyeler()
+
+	y.mu.Lock()
+	if _, var_ := y.katalog[id]; var_ || y.ekleniyor[id] {
+		y.mu.Unlock()
+		return ErrVar
+	}
+	if len(canlilar) < y.kopya {
+		y.mu.Unlock()
+		return ErrYetersizKopya
+	}
+	y.ekleniyor[id] = true
+	adaylar := y.adaylar(id, canlilar)
+	y.mu.Unlock()
+
+	defer func() {
+		y.mu.Lock()
+		delete(y.ekleniyor, id)
+		y.mu.Unlock()
+	}()
+
+	istek := &kumepb.KaydetIstek{Id: id, Metin: metin, Vektor: v}
+	var onaylar []uint32
+	for len(onaylar) < y.kopya && len(adaylar) > 0 {
+		n := min(y.kopya-len(onaylar), len(adaylar))
+		onaylar = append(onaylar, y.paralelKaydet(ctx, adaylar[:n], istek)...)
+		adaylar = adaylar[n:]
+	}
+	if len(onaylar) < y.kopya {
+		return ErrYetersizKopya
+	}
+
+	y.mu.Lock()
+	y.katalog[id] = onaylar
+	y.mu.Unlock()
+	return nil
+}
+
+func (y *ShardYerlesim) paralelKaydet(ctx context.Context, dugumler []uint32, istek *kumepb.KaydetIstek) []uint32 {
+	ctx, iptal := context.WithTimeout(ctx, kaydetSuresi)
+	defer iptal()
+
+	tamam := make([]bool, len(dugumler))
+	var bekle sync.WaitGroup
+	for i, d := range dugumler {
+		bekle.Add(1)
+		go func() {
+			defer bekle.Done()
+			c, err := y.kume.Istemci(d)
+			if err != nil {
+				return
+			}
+			_, err = c.Kaydet(ctx, istek)
+			tamam[i] = err == nil
+		}()
+	}
+	bekle.Wait()
+
+	var onaylar []uint32
+	for i, d := range dugumler {
+		if tamam[i] {
+			onaylar = append(onaylar, d)
+		}
+	}
+	return onaylar
 }
 
 // Getir ve Sor: okuma.go
