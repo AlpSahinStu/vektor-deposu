@@ -85,6 +85,7 @@ type ShardYerlesim struct {
 	katalog        map[uint64][]uint32
 	ekleniyor      map[uint64]bool
 	shardSahipleri [toplamShard][]uint32
+	kayitDefteri   katalogDosyasi
 }
 
 // YeniShardYerlesim, katalogu diskten yükleyip yerleşimi hazırlamaktadır.
@@ -95,6 +96,9 @@ func YeniShardYerlesim(kume *Kume, kopya int, veri string) (*ShardYerlesim, erro
 		veri:      veri,
 		katalog:   map[uint64][]uint32{},
 		ekleniyor: map[uint64]bool{},
+	}
+	if err := y.katalogAc(); err != nil {
+		return nil, err
 	}
 	return y, nil
 }
@@ -208,6 +212,10 @@ func (y *ShardYerlesim) Ekle(ctx context.Context, id uint64, metin string, v []b
 	}
 	if len(onaylar) < y.kopya {
 		return ErrYetersizKopya
+	}
+
+	if err := y.katalogaYaz(id, onaylar); err != nil {
+		return err
 	}
 
 	y.mu.Lock()
